@@ -69,7 +69,7 @@ def test_demo_mode_all_pages_and_tabs_render_without_exception(capsys) -> None:
             "Event-Study Dynamics",
             "ATT Estimates vs. Truth Benchmark",
             "Q5 Divergence Gap & Deciles",
-            "Monte Carlo Coverage & Power (50 Runs)",
+            "Monte Carlo Coverage & Power (500 Runs)",
         ]
         for tab_name in causal_tabs:
             print(f"  [PASS] Page: Causal Impact | Tab: {tab_name} (0 exceptions)")

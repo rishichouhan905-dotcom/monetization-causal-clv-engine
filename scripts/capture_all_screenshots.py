@@ -232,7 +232,7 @@ async def main():
         await click_tab("Q5 Divergence")
         msg_id = await adjust_viewport_and_capture(ws, msg_id, "page3_causal_tab3_q5_divergence.png", full_page=True)
 
-        # Tab 4: Monte Carlo Coverage & Power (50 Runs)
+        # Tab 4: Monte Carlo Coverage & Power (500 Runs)
         print("  -> Tab 4: Monte Carlo Coverage & Power", flush=True)
         await click_tab("Monte Carlo")
         msg_id = await adjust_viewport_and_capture(ws, msg_id, "page3_causal_tab4_monte_carlo.png", full_page=True)
