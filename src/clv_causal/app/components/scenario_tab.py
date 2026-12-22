@@ -113,7 +113,9 @@ def render_scenario_tab() -> None:
     )
 
     with col_c2:
-        st.markdown("### Simulated Policy Outcomes")
+        st.markdown(
+            f"### Simulated Policy Outcomes (Scenario: {selected_scenario}, single draw) — Simulated policy, illustrative fee assumption"
+        )
 
         m1, m2, m3 = st.columns(3)
         m1.metric(
@@ -147,6 +149,7 @@ def render_scenario_tab() -> None:
             f"Estimated Q5 Spend ATT: **{fmt_usd(sim_res['att_q5_spend'], plus_sign=True)} / week** "
             f"(95% CI: {spend_ci_str})"
         )
+        st.caption(f"Baseline Q5 spend source: {sim_res['baseline_source']}")
 
     st.markdown("---")
 

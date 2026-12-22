@@ -6,6 +6,9 @@ ATT estimates vs. ground truth benchmark table with 95% CIs, Q5 divergence gap a
 and Monte Carlo statistical power annotations.
 """
 
+from pathlib import Path
+import math
+
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
@@ -13,6 +16,56 @@ import streamlit as st
 
 from clv_causal.app.formatters import fmt_ci, fmt_pp, fmt_usd
 from clv_causal.config import PROJECT_ROOT
+
+
+def _get_mc_row(
+    scen_mc: pd.DataFrame, cohort: str, outcome: str, scenario: str, mc_csv: Path
+) -> pd.Series:
+    """Returns the unique Monte Carlo summary row or raises a descriptive ValueError."""
+    row = scen_mc[(scen_mc["Cohort"] == cohort) & (scen_mc["Outcome"] == outcome)]
+    if row.empty:
+        raise ValueError(
+            f"Missing row (Scenario='{scenario}', Cohort='{cohort}', Outcome='{outcome}') in {mc_csv}"
+        )
+    return row.iloc[0]
+
+
+def _format_spend_bias(
+    mean_bias: float, mean_true: float, mean_se: float, n_reps: int
+) -> str:
+    """Formats spend Mean_Bias with its SE, adding % of Mean_True_ATT only if |bias| > 3*SE."""
+    bias_se = mean_se / math.sqrt(n_reps)
+    base = f"**{fmt_usd(mean_bias, plus_sign=True)}/week** (SE {fmt_usd(bias_se)}/week)"
+    if abs(mean_bias) > 3.0 * bias_se and abs(mean_true) > 1e-6:
+        pct = 100.0 * mean_bias / mean_true
+        return f"{base}, {pct:+.1f}% of true effect"
+    return base
+
+
+def _build_coverage_outlier_note(
+    core_cells: list[tuple[str, pd.Series]], n_reps: int
+) -> tuple[str, str]:
+    """Returns (over_note, under_warning) using a Wilson 95% score interval around observed coverage."""
+    z = 1.96
+    z2 = z * z
+    denom = 1.0 + z2 / n_reps
+    over_items: list[str] = []
+    under_items: list[str] = []
+    for label, row in core_cells:
+        c = float(row["Coverage_95pct"])
+        center = (c + z2 / (2.0 * n_reps)) / denom
+        half = z * math.sqrt(c * (1.0 - c) / n_reps + z2 / (4.0 * n_reps * n_reps)) / denom
+        low = center - half
+        high = center + half
+        desc = f"{label} ({c * 100.0:.1f}%, Wilson 95% interval {low * 100.0:.1f}% to {high * 100.0:.1f}%)"
+        if high < 0.95:
+            under_items.append(f"{desc}: under-covers (intervals too narrow)")
+        elif low > 0.95:
+            over_items.append(f"{desc}: over-covers (intervals conservative, not an error)")
+
+    over_note = " " + "; ".join(over_items) + "." if over_items else ""
+    under_warning = "; ".join(under_items) + "." if under_items else ""
+    return over_note, under_warning
 
 
 def render_causal_tab() -> None:
@@ -56,7 +109,33 @@ def render_causal_tab() -> None:
     het_df = pd.read_csv(het_csv) if het_csv.exists() else pd.DataFrame()
 
     mc_csv = PROJECT_ROOT / "results" / "monte_carlo.csv"
-    mc_df = pd.read_csv(mc_csv) if mc_csv.exists() else pd.DataFrame()
+    if not mc_csv.exists():
+        raise FileNotFoundError(f"Required Monte Carlo results file not found: {mc_csv}")
+    mc_df = pd.read_csv(mc_csv)
+    required_mc_cols = {
+        "Scenario",
+        "Cohort",
+        "Outcome",
+        "Replications",
+        "Mean_True_ATT",
+        "Mean_Bias",
+        "RMSE",
+        "Mean_SE",
+        "Coverage_95pct",
+        "Rejection_Rate_5pct",
+    }
+    if mc_df.empty:
+        raise FileNotFoundError(f"Required Monte Carlo results file is empty: {mc_csv}")
+    if not required_mc_cols.issubset(mc_df.columns):
+        raise ValueError(
+            f"Missing required columns {sorted(required_mc_cols - set(mc_df.columns))} in {mc_csv}"
+        )
+    scen_mc = mc_df[mc_df["Scenario"] == selected_scenario]
+    if scen_mc.empty:
+        raise ValueError(
+            f"No Monte Carlo rows found for Scenario='{selected_scenario}' in {mc_csv}"
+        )
+    n_reps = int(scen_mc["Replications"].iloc[0])
 
     # Load baseline assignment benchmark for covariance-based pre-trend Wald test
     base_assign_csv = PROJECT_ROOT / "results" / "baseline_assignment.csv"
@@ -145,7 +224,7 @@ def render_causal_tab() -> None:
         "Event-Study Dynamics",
         "ATT Estimates vs. Truth Benchmark",
         "Q5 Divergence Gap & Deciles",
-        "Monte Carlo Coverage & Power (50 Runs)",
+        f"Monte Carlo Coverage & Power ({n_reps} Runs)",
     ])
 
     # Tab 1: Event Study
@@ -222,10 +301,25 @@ def render_causal_tab() -> None:
 
         if not eval_df.empty:
             q5_ci_str = fmt_ci(q5_active_ci_pp[0], q5_active_ci_pp[1], is_pp=True)
+            q5_mc_row = _get_mc_row(
+                scen_mc, "Quintile 5 (Top Spend)", "active_last_90d", selected_scenario, mc_csv
+            )
+            q5_rej_p = float(q5_mc_row["Rejection_Rate_5pct"])
+            q5_rej_n = int(q5_mc_row["Replications"])
+            q5_rej_se_pp = math.sqrt(q5_rej_p * (1.0 - q5_rej_p) / q5_rej_n) * 100.0
+            q5_rej_str = f"{q5_rej_p * 100.0:.1f}% ± {q5_rej_se_pp:.1f} pp"
+            if selected_scenario == "hidden_degradation" and q5_rej_p < 0.80:
+                mc_power_clause = (
+                    f"which is **borderline in this draw, power {q5_rej_str} in Monte Carlo**."
+                )
+            else:
+                mc_power_clause = (
+                    f"with **rejection rate {q5_rej_str} in Monte Carlo**."
+                )
             st.markdown(
                 f"**Q5 Active-90 Result**: Under this draw of {selected_scenario}, the top-quintile active share change is "
                 f"**{fmt_pp(q5_active_pp, plus_sign=True)}** (p = {q5_active_p:.4f}, 95% CI: {q5_ci_str}), "
-                "which is **borderline in this draw, power about 70% in Monte Carlo**."
+                f"{mc_power_clause}"
             )
 
             st.dataframe(
@@ -314,32 +408,103 @@ def render_causal_tab() -> None:
 
     # Tab 4: Monte Carlo
     with tab_mc:
-        st.subheader("Monte Carlo Validation Across 50 Independent Replications")
+        # Outcome units: active_last_90d is a fraction (0.01 = 1 pp); weekly_spend_winsor is $/week; weekly_orders is orders/week.
+        ov_spend_row = _get_mc_row(
+            scen_mc, "Overall (All Treated)", "weekly_spend_winsor", selected_scenario, mc_csv
+        )
+        q5_spend_row = _get_mc_row(
+            scen_mc, "Quintile 5 (Top Spend)", "weekly_spend_winsor", selected_scenario, mc_csv
+        )
+        ov_active_row = _get_mc_row(
+            scen_mc, "Overall (All Treated)", "active_last_90d", selected_scenario, mc_csv
+        )
+        q5_active_row = _get_mc_row(
+            scen_mc, "Quintile 5 (Top Spend)", "active_last_90d", selected_scenario, mc_csv
+        )
+
+        core_cells = [
+            ("overall spend", ov_spend_row),
+            ("Q5 spend", q5_spend_row),
+            ("overall active share", ov_active_row),
+            ("Q5 active share", q5_active_row),
+        ]
+        core_coverages = [float(r["Coverage_95pct"]) * 100.0 for _, r in core_cells]
+        cov_min_pct = min(core_coverages)
+        cov_max_pct = max(core_coverages)
+        cov_se_pp = math.sqrt(0.95 * 0.05 / n_reps) * 100.0
+        cov_note, cov_warning = _build_coverage_outlier_note(core_cells, n_reps)
+
+        active_rows = scen_mc[scen_mc["Outcome"] == "active_last_90d"]
+        orders_rows = scen_mc[scen_mc["Outcome"] == "weekly_orders"]
+        if active_rows.empty or orders_rows.empty:
+            raise ValueError(
+                f"Missing rows for Outcomes ('active_last_90d', 'weekly_orders') in Scenario='{selected_scenario}' in {mc_csv}"
+            )
+
+        ov_bias_str = _format_spend_bias(
+            float(ov_spend_row["Mean_Bias"]),
+            float(ov_spend_row["Mean_True_ATT"]),
+            float(ov_spend_row["Mean_SE"]),
+            n_reps,
+        )
+        q5_bias_str = _format_spend_bias(
+            float(q5_spend_row["Mean_Bias"]),
+            float(q5_spend_row["Mean_True_ATT"]),
+            float(q5_spend_row["Mean_SE"]),
+            n_reps,
+        )
+
+        q5_active_rej_p = float(q5_active_row["Rejection_Rate_5pct"])
+        q5_active_rej_pct = q5_active_rej_p * 100.0
+        q5_active_true = float(q5_active_row["Mean_True_ATT"])
+        q5_active_true_pp = q5_active_true * 100.0
+        q5_active_mean_se = float(q5_active_row["Mean_SE"])
+
+        active_outcome_name = str(active_rows["Outcome"].iloc[0])
+        orders_outcome_name = str(orders_rows["Outcome"].iloc[0])
+        max_active_bias = float(active_rows["Mean_Bias"].abs().max())
+        max_orders_bias = float(orders_rows["Mean_Bias"].abs().max())
+
+        if selected_scenario == "hidden_degradation":
+            rej_mc_err_pp = math.sqrt(q5_active_rej_p * (1.0 - q5_active_rej_p) / n_reps) * 100.0
+            rej_detail = (
+                f"The true Q5 active-share effect is {fmt_pp(q5_active_true_pp, plus_sign=True)}, "
+                f"so this is the power to detect it (Monte Carlo error ±{rej_mc_err_pp:.1f} pp)."
+            )
+        elif selected_scenario == "baseline":
+            per_run_se_pp = q5_active_mean_se * 100.0
+            rej_detail = (
+                f"The true Q5 active-share effect is {fmt_pp(q5_active_true_pp, plus_sign=True)} "
+                f"(per-run SE = {fmt_pp(per_run_se_pp)}), a small nonzero effect from the simulated order and churn changes, "
+                "so this is a rejection rate under that effect, not a false-positive rate."
+            )
+            if abs(q5_active_true) < q5_active_mean_se:
+                rej_detail += (
+                    " The true effect is below one per-run standard error, "
+                    "so the test has little power against an effect this small."
+                )
+        else:
+            rej_detail = f"The true Q5 active-share effect is {fmt_pp(q5_active_true_pp, plus_sign=True)}."
+
+        st.subheader(f"Monte Carlo Validation Across {n_reps} Independent Replications")
         st.caption(
             "Empirical verification of unbiasedness, root mean squared error, empirical coverage, and statistical test power at 5%."
         )
 
         st.markdown(
             "**Key Monte Carlo Findings**:\n"
-            "- **Empirical Coverage**: Ranges from **92% to 100%** across cells (consistent with nominal 95% within ±3 percentage points Monte Carlo error with 50 replications).\n"
-            "- **Q5 Active-90 Statistical Power**: The power to detect top-quintile active share degradation at alpha = 0.05 is **about 70% in Monte Carlo**.\n"
-            "- **Zero Unbiased Estimator**: Mean bias for TWFE DiD across replications is < $0.02, confirming estimator consistency."
+            f"- **Empirical Coverage**: Ranges from **{cov_min_pct:.0f}% to {cov_max_pct:.0f}%** across the four core cells "
+            f"(overall spend, Q5 spend, overall active share, Q5 active share).{cov_note}\n"
+            f"- **Coverage Standard Error**: For a coverage near 95%, the Monte Carlo standard error is about {cov_se_pp:.1f} percentage points at N = {n_reps}.\n"
+            f"- **Q5 active-share rejection rate at 5% (Rejection_Rate_5pct)**: **{q5_active_rej_pct:.1f}%** (scenario `{selected_scenario}`). {rej_detail}\n"
+            f"- **Monte Carlo Mean Bias (`results/monte_carlo.csv`, `{selected_scenario}`)**: "
+            f"Mean bias across {n_reps} replications is {ov_bias_str} for overall spend "
+            f"and {q5_bias_str} for Quintile 5 spend "
+            f"({active_outcome_name}: max |bias| = {max_active_bias:.4f} (active share in fraction units, e.g. 0.0024 = 0.24 pp); "
+            f"{orders_outcome_name}: {max_orders_bias:.4f})."
         )
-
-        if not mc_df.empty:
-            st.dataframe(
-                mc_df.style.format({
-                    "mean_estimate": "{:+.4f}",
-                    "mean_truth": "{:+.4f}",
-                    "mean_bias": "{:+.4f}",
-                    "rmse": "{:.4f}",
-                    "coverage_95": "{:.1%}",
-                    "power_alpha_05": "{:.1%}",
-                }),
-                use_container_width=True,
-            )
-        else:
-            st.info("Monte Carlo results file `results/monte_carlo.csv` not found.")
+        if cov_warning:
+            st.warning(cov_warning)
 
     st.markdown("---")
 

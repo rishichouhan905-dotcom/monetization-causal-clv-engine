@@ -4,7 +4,8 @@ Transforms probabilistic CLV distributions and causal effect estimates (ATT)
 into action-oriented customer segmentation, financial margin models, and campaign ROI scenarios.
 """
 
-from typing import Any, Dict, Optional
+from pathlib import Path
+from typing import Any, Dict, Optional, Tuple
 
 import duckdb
 import numpy as np
@@ -15,6 +16,7 @@ from clv_causal.config import (
     CAMPAIGN_COST_PER_TARGET,
     DB_PATH,
     GROSS_MARGIN_PCT,
+    WAIVER_FEE_RATE,
 )
 
 
@@ -155,6 +157,39 @@ def run_decision_engine() -> Dict[str, Any]:
     return engine.evaluate_decision_framework()
 
 
+def _load_baseline_q5_weekly_spend(db_path: str = DB_PATH) -> Tuple[float, str]:
+    """Mean counterfactual weekly spend of treated Quintile 5 customers after t_0."""
+    if Path(db_path).exists():
+        conn = duckdb.connect(db_path, read_only=True)
+        source = "warehouse"
+    else:
+        from clv_causal.app.db import get_app_connection
+
+        conn = get_app_connection()
+        source = "demo_parquet"
+
+    query = (
+        "SELECT AVG(counterfactual_weekly_spend) FROM causal_experiment_data "
+        "WHERE spend_quintile = 5 AND is_treated = 1 AND is_post_period = 1"
+    )
+    try:
+        if source == "demo_parquet":
+            try:
+                row = conn.execute(query).fetchone()
+            except Exception as exc:
+                raise RuntimeError(
+                    "causal_experiment_data is not queryable on demo_parquet connection."
+                ) from exc
+        else:
+            row = conn.execute(query).fetchone()
+    finally:
+        conn.close()
+
+    if row is None or row[0] is None:
+        raise ValueError(f"Q5 treated post-period rows not found in {source}")
+    return float(row[0]), source
+
+
 def simulate_q5_policy(
     scenario: str = "hidden_degradation",
     waived_share: float = 0.50,
@@ -162,12 +197,15 @@ def simulate_q5_policy(
     weeks: int = 27,
     n_q5: Optional[int] = None,
     db_path: str = DB_PATH,
+    waiver_fee_rate: float = WAIVER_FEE_RATE,
+    baseline_q5_weekly_spend: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Evaluates Q5 fee waiver policy intervention financial and retention effects.
 
     Formula:
-        net margin change = gross_margin * waived_share * N_Q5 * weeks * (-ATT_Q5_spend)
-        evaluated for central (point ATT), low (-ci_upper), and high (-ci_lower) bounds.
+        net margin = gross_margin * waived_share * N_Q5 * weeks * ATT_Q5_spend - fee_rate * baseline_Q5_weekly_spend * waived_share * N_Q5 * weeks
+        A spend drop (negative ATT) gives a negative margin change.
+        evaluated for central (point ATT), low (ci_lower), and high (ci_upper) bounds.
         Q5 retention effect = (1 - waived_share) * ATT_Q5_active90.
 
     Note:
@@ -226,13 +264,21 @@ def simulate_q5_policy(
             ci_upper_active90 = float(active_row.iloc[0]["ci_upper"])
 
     # Net margin change calculations:
-    # Central = gross_margin * waived_share * N_Q5 * weeks * (-att_spend)
-    # Low = gross_margin * waived_share * N_Q5 * weeks * (-ci_upper_spend)
-    # High = gross_margin * waived_share * N_Q5 * weeks * (-ci_lower_spend)
-    factor = gross_margin_pct * waived_share * n_q5 * weeks
-    net_margin_central = factor * (-att_spend)
-    net_margin_low = factor * (-ci_upper_spend)
-    net_margin_high = factor * (-ci_lower_spend)
+    waived_customer_weeks = waived_share * n_q5 * weeks
+    if baseline_q5_weekly_spend is None:
+        baseline_q5_weekly_spend, baseline_source = _load_baseline_q5_weekly_spend(db_path=db_path)
+    else:
+        baseline_source = "explicit"
+
+    fee_cost = waiver_fee_rate * baseline_q5_weekly_spend * waived_customer_weeks
+
+    spend_margin_central = gross_margin_pct * att_spend * waived_customer_weeks
+    spend_margin_low = gross_margin_pct * ci_lower_spend * waived_customer_weeks
+    spend_margin_high = gross_margin_pct * ci_upper_spend * waived_customer_weeks
+
+    net_margin_central = spend_margin_central - fee_cost
+    net_margin_low = spend_margin_low - fee_cost
+    net_margin_high = spend_margin_high - fee_cost
 
     # Q5 retention effect = (1 - waived_share) * ATT_Q5_active90
     q5_retention_effect = (1.0 - waived_share) * att_active90
@@ -255,6 +301,10 @@ def simulate_q5_policy(
         "net_margin_change_central": net_margin_central,
         "net_margin_change_low": net_margin_low,
         "net_margin_change_high": net_margin_high,
+        "fee_cost": fee_cost,
+        "baseline_q5_weekly_spend": baseline_q5_weekly_spend,
+        "baseline_source": baseline_source,
+        "waiver_fee_rate": waiver_fee_rate,
         "q5_retention_effect": q5_retention_effect,
         "q5_retention_effect_worst": q5_retention_effect_worst,
     }

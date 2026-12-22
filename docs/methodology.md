@@ -67,7 +67,7 @@ Outcomes: weekly orders, weekly spend winsorized at the 99th percentile, and "ac
 
 **Refutation and heterogeneity.** Placebo policy date, leave-one-donor-out, and effects by pre-period spend decile with Bonferroni-adjusted p-values (10 tests). In `baseline` no decile is significant after correction. In `hidden_degradation` one decile (D07) is; the top decile is not detected (true -$11.83, estimate -$10.54, SE $13.59).
 
-**Monte Carlo.** 50 independent replications per scenario, redrawing assignment and outcomes. Reported per cohort and outcome: mean bias, RMSE, 95% interval coverage (92-100%), rejection rate at 5%. With 50 replications each coverage figure has about +/-3 points of simulation error.
+**Monte Carlo.** 500 independent replications per scenario, redrawing assignment and outcomes. Reported per cohort and outcome: mean bias, RMSE, 95% interval coverage (94.2%–97.4% across all 18 cells; 95.4%–97.4% across the four core cells), rejection rate at 5%. For a coverage near 95% at N = 500, the N-based Monte Carlo standard error is about **1.0 pp** (`sqrt(0.95 × 0.05 / 500)`).
 
 **Confounded stress test.** Treatment probability rises with pre-period spend growth, defined as (late - early) / (late + early + 10) around each customer's pre-period midpoint. Treated customers average -0.017 growth against -0.912 for controls (gap 0.895), so assignment is close to deterministic. Result: pre-trend chi2 = 60.6 (p = 1.0e-9), TWFE +$14.08 against a true +$4.77 (bias +$9.31, +195%), synthetic control +$50.66 with RMSPE $36.59. This is an extreme scenario meant to show the diagnostics fire.
 
@@ -87,7 +87,7 @@ Net margin change = gross margin x waived share x top-quintile customers x weeks
 - Simulated policy; no real experiment, spillovers, price elasticity or competitor response.
 - One retailer and two years of data.
 - BG/NBD is no better than the carry-forward baseline on volume or overall ranking; its early over-forecast is not explained.
-- Heavy-tailed spend makes spend effects hard to detect; the top-quintile spend effect has about 14% power in `hidden_degradation`.
+- Heavy-tailed spend makes spend effects hard to detect; the top-quintile spend effect has **18.2% ± 1.7 pp** power in `hidden_degradation` (500 replications).
 - Random assignment guarantees parallel trends in the main design.
 - The 40% margin, discount rate, churn levels and guardrail thresholds are assumptions.
 - Extrapolating the effect beyond the observed 27 weeks assumes it persists.
