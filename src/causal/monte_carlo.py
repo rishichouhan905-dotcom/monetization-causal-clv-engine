@@ -21,7 +21,7 @@ import scipy.sparse as sp
 import scipy.sparse.linalg as spla
 from scipy import stats
 
-from clv_causal.config import DB_PATH, INTERVENTION_DATE, PROJECT_ROOT
+from clv_causal.config import DB_PATH, INTERVENTION_DATE, MC_REPLICATIONS, PROJECT_ROOT
 
 
 def build_base_simulation_panel(
@@ -298,13 +298,13 @@ def run_single_simulation_replication(
 
 
 def run_monte_carlo_evaluation(
-    n_replications: int = 50,
+    n_replications: int = MC_REPLICATIONS,
     random_seed: int = 100,
 ) -> Tuple[pd.DataFrame, float]:
     """Executes Monte Carlo evaluation for baseline and hidden_degradation scenarios.
 
     Args:
-        n_replications: Number of independent replications per scenario (default 50).
+        n_replications: Number of independent replications per scenario (default MC_REPLICATIONS).
         random_seed: Base seed for reproducible draws.
 
     Returns:
@@ -463,4 +463,4 @@ def run_monte_carlo_evaluation(
 
 
 if __name__ == "__main__":
-    run_monte_carlo_evaluation(n_replications=50)
+    run_monte_carlo_evaluation(n_replications=MC_REPLICATIONS)

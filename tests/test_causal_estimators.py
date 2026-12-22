@@ -192,20 +192,53 @@ def test_q5_policy_simulator_formula() -> None:
     """Tests the Q5 fee-waiver Policy Simulator formula, extrapolation capping, and CI bounds."""
     from causal.decision_engine import simulate_q5_policy
 
-    res_27 = simulate_q5_policy(scenario="hidden_degradation", waived_share=0.50, weeks=27)
+    waiver_fee_rate = 0.02
+    baseline_q5_weekly_spend = 100.0
+    res_27 = simulate_q5_policy(
+        scenario="hidden_degradation",
+        waived_share=0.50,
+        weeks=27,
+        waiver_fee_rate=waiver_fee_rate,
+        baseline_q5_weekly_spend=baseline_q5_weekly_spend,
+    )
     assert res_27["is_extrapolation"] is False
     assert res_27["n_q5"] == 395
 
-    # Central net margin change = gross_margin * waived_share * N_Q5 * weeks * (-ATT_Q5_spend)
-    expected_margin = 0.40 * 0.50 * 395 * 27 * (-res_27["att_q5_spend"])
+    csv_df = pd.read_csv(PROJECT_ROOT / "results" / "att_vs_truth_hidden_degradation.csv")
+    att_spend = float(
+        csv_df[
+            (csv_df["Cohort"] == "Quintile 5 (Top Spend)")
+            & (csv_df["Outcome_Metric"] == "weekly_spend_winsor")
+            & (csv_df["Estimator_Model"] == "TWFE DiD (PanelOLS)")
+        ].iloc[0]["Estimated_ATT"]
+    )
+    att_active90 = float(
+        csv_df[
+            (csv_df["Cohort"] == "Quintile 5 (Top Spend)")
+            & (csv_df["Outcome_Metric"] == "active_last_90d")
+            & (csv_df["Estimator_Model"] == "TWFE DiD (PanelOLS)")
+        ].iloc[0]["Estimated_ATT"]
+    )
+
+    # Central net margin = gross_margin * waived_share * N_Q5 * weeks * ATT_Q5_spend - fee_rate * baseline * waived_share * N_Q5 * weeks
+    waived_customer_weeks = 0.50 * 395 * 27
+    expected_margin = (
+        0.40 * att_spend - waiver_fee_rate * baseline_q5_weekly_spend
+    ) * waived_customer_weeks
     assert abs(res_27["net_margin_change_central"] - expected_margin) < 1e-4
 
     # Retention effect = (1 - waived_share) * ATT_Q5_active90
-    expected_retention = 0.50 * res_27["att_q5_active90"]
+    expected_retention = 0.50 * att_active90
     assert abs(res_27["q5_retention_effect"] - expected_retention) < 1e-4
 
     # 52 weeks is flagged as extrapolation
-    res_52 = simulate_q5_policy(scenario="hidden_degradation", waived_share=0.50, weeks=52)
+    res_52 = simulate_q5_policy(
+        scenario="hidden_degradation",
+        waived_share=0.50,
+        weeks=52,
+        waiver_fee_rate=waiver_fee_rate,
+        baseline_q5_weekly_spend=baseline_q5_weekly_spend,
+    )
     assert res_52["is_extrapolation"] is True
     assert res_52["weeks"] == 52
 
@@ -230,10 +263,10 @@ def test_policy_simulator_zero_delta_and_monotonicity() -> None:
     margin_changes = [r["net_margin_change_central"] for r in sim_results]
     retention_effects = [r["q5_retention_effect"] for r in sim_results]
 
-    # In hidden_degradation, ATT_Q5_spend is negative (-$3.26), so waiving fees strictly recovers margin
+    # In hidden_degradation, ATT_Q5_spend is negative (-$3.26) and fee_cost >= 0, so waiving fees strictly reduces margin
     for i in range(len(margin_changes) - 1):
-        assert margin_changes[i] < margin_changes[i + 1], (
-            f"Net margin change should strictly increase with waiver share: "
+        assert margin_changes[i] > margin_changes[i + 1], (
+            f"Net margin change should strictly decrease with waiver share: "
             f"share {waiver_shares[i]}={margin_changes[i]} vs share {waiver_shares[i+1]}={margin_changes[i+1]}"
         )
 
